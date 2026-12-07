@@ -24,8 +24,10 @@ practice_ss_03_focus  focus_ss03_crossover                         96   3重点 
 practice_ss_focus_recommend  focus_recommend                       auto  Claude推薦  scoresaber
 
 # ---- BeatLeader（ScoreSaberより☆が1つ高めに出るので、その分ずらしてある）----
-practice_bl_00-03   bl_ranked_star_00,bl_ranked_star_01,bl_ranked_star_02,bl_ranked_star_03   96   0-3   beatleader
-practice_bl_04      bl_ranked_star_04   93   4   beatleader
+# 2026-12-07 段階ルール(残り1割未満で+1%)により 96→97(残り 8/218=3.7%)。記録: bs-analysis coach/practice_rules.md
+practice_bl_00-03   bl_ranked_star_00,bl_ranked_star_01,bl_ranked_star_02,bl_ranked_star_03   97   0-3   beatleader
+# 2026-12-07 同ルールにより 93→94(残り 11/376=2.9%)
+practice_bl_04      bl_ranked_star_04   94   4   beatleader
 practice_bl_05      bl_ranked_star_05   90   5   beatleader
 practice_bl_06      bl_ranked_star_06   80   6   beatleader
 practice_bl_07      bl_ranked_star_07   60   7   beatleader
