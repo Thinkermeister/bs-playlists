@@ -11,6 +11,7 @@ Beat Saber プレイリスト配布リポジトリのビルドスクリプト。
   5. 開催が終わった JBSL リストを archive/ へ移動
   6. practice.txt の設定に従い、ScoreSaber の自分の記録と突き合わせて
      「基準精度に届いていない譜面だけ」の練習リストを生成（未プレイも対象に含める）
+     その前に、8割クリアしたリストの基準精度を1%上げる（AUTO_RAISE=1 のときだけ）
   7. challenge.txt の設定に従い、近い順位のライバルが自分より稼いでいる譜面を集めた
      チャレンジリスト（負けている譜面 / 未プレイ譜面）を生成
   8. discover.txt の設定に従い、BeatSaver の人気譜面リスト（週/月/年）を生成
@@ -48,6 +49,15 @@ JBSL_SLOTS = {
 }
 JBSL_DL_URL = "https://jbsl-web.herokuapp.com/download_playlist/{}"
 PRACTICE_FILE = ROOT / "practice.txt"
+# 基準精度の自動引き上げ（practice.txt の6列目に +1 と書いた行だけが対象）。
+RAISE_LOG = ROOT / "practice_raises.md"        # 上げた記録。このファイルの更新がスマホへの通知のきっかけになる
+RAISE_STATE = ROOT / "practice_state.json"     # 前回の譜面数と、最後に上げた日時
+RAISE_CLEAR = 0.80                             # 元の譜面のこの割合が基準を超えたら上げる
+RAISE_STEP = 1.0                               # 1回に上げる幅（%）
+RAISE_MAX = 99.0                               # これより上には上げない
+RAISE_MIN_CHARTS = 20                          # 元の譜面がこれより少ないリストは割合が荒れるので上げない
+RAISE_TOTAL_DRIFT = 0.05                       # 元の譜面数が前回からこれ以上変わったら、その回は見送る
+RAISE_INTERVAL = timedelta(hours=20)           # 同じリストを続けて上げない間隔
 SS_SCORES_URL = "https://scoresaber.com/api/player/{pid}/scores?limit=100&sort=recent&page={page}"
 SS_DIFF_NAMES = {1: "Easy", 3: "Normal", 5: "Hard", 7: "Expert", 9: "ExpertPlus"}
 CHALLENGE_FILE = ROOT / "challenge.txt"
@@ -267,10 +277,11 @@ def sweep_orphans(expected: set[str]) -> int:
 def read_practice() -> list[tuple[str, list[str], float | None, str, str]]:
     """practice.txt を読む。
     列: 出力名 / 対象リスト(カンマ区切り) / 基準精度 / 中央ラベル / 判定元(scoresaber|beatleader)
-    判定元を省略した場合は scoresaber とみなす。"""
+    判定元を省略した場合は scoresaber とみなす。
+    基準精度に「=出力名」と書いた行は、その出力名の行と同じ基準になる（重点リスト用）。"""
     if not PRACTICE_FILE.exists():
         return []
-    items = []
+    rows = []
     for line in PRACTICE_FILE.read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if not line or line.startswith("#"):
@@ -279,6 +290,16 @@ def read_practice() -> list[tuple[str, list[str], float | None, str, str]]:
         if len(parts) < 4:
             print(f"  無視（書式不正）: {line}")
             continue
+        rows.append(parts)
+    base = {p[0]: p[2] for p in rows}
+    items = []
+    for parts in rows:
+        if parts[2].startswith("="):
+            ref = base.get(parts[2][1:], "")
+            if not re.fullmatch(r"\d+(\.\d+)?", ref):
+                print(f"  無視（基準の参照先が不正）: {' '.join(parts)}", file=sys.stderr)
+                continue
+            parts[2] = ref
         site = parts[4].lower() if len(parts) >= 5 else "scoresaber"
         # "auto" は譜面ごとの基準（元リストの difficulties[]._thr）を使う
         thr = None if parts[2].lower() == "auto" else float(parts[2])
@@ -361,15 +382,10 @@ def make_practice_cover(src_name: str, label: str, thr: float,
         raw = d.get("imageString") or d.get("image") or ""
         if raw.startswith("data:"):
             raw = raw.split(",", 1)[1]
-        if src.parent == FOCUS_DIR and raw:
+        cover_thr = d.get("coverThr")                     # 専用アイコンに描いてある基準精度
+        if src.parent == FOCUS_DIR and raw and (cover_thr is None or thr is None or cover_thr == thr):
             return raw                                    # 重点練習は専用アイコンをそのまま使う
         im = Image.open(io.BytesIO(base64.b64decode(raw))).convert("RGB")
-        im = im.resize((256, 256), Image.NEAREST)
-        r, g, b = im.split()
-        if tint[2] >= tint[0]:
-            im = Image.merge("RGB", (b, g, r))            # 黄 → シアン（ScoreSaber 判定）
-        else:
-            im = Image.merge("RGB", (r, b, g))            # 黄 → マゼンタ寄り（BeatLeader 判定）
 
         def font(sz):
             for p in ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
@@ -380,6 +396,23 @@ def make_practice_cover(src_name: str, label: str, thr: float,
                     pass
             return ImageFont.load_default()
 
+        if src.parent == FOCUS_DIR:                       # 専用アイコンの下段の数字だけを書き直す
+            W, H = im.size
+            dr = ImageDraw.Draw(im)
+            for y in range(int(H * 0.80), int(H * 0.97)):  # 背景は縦方向の濃淡なので左端の色で消す
+                dr.line([(W * 0.08, y), (W * 0.92, y)], fill=im.getpixel((int(W * 0.04), y)))
+            t = f"{d.get('coverText', '')} {thr:g}%".strip()
+            dr.text((W / 2, H * 0.88), t, font=font(int(H * 0.095)), fill=(255, 240, 224), anchor="mm")
+            buf = io.BytesIO()
+            im.save(buf, format="PNG", optimize=True)
+            return base64.b64encode(buf.getvalue()).decode("ascii")
+
+        im = im.resize((256, 256), Image.NEAREST)
+        r, g, b = im.split()
+        if tint[2] >= tint[0]:
+            im = Image.merge("RGB", (b, g, r))            # 黄 → シアン（ScoreSaber 判定）
+        else:
+            im = Image.merge("RGB", (r, b, g))            # 黄 → マゼンタ寄り（BeatLeader 判定）
         dr = ImageDraw.Draw(im)
         W, H = im.size
         if "-" in label:                                   # 範囲指定なら元の数字を隠して書き直す
@@ -417,6 +450,146 @@ def _now_jst() -> str:
     return (_dt.datetime.utcnow() + _dt.timedelta(hours=9)).strftime("%Y-%m-%dT%H:%M")
 
 
+def select_songs(name: str, srcs: list[str], thr: float | None, site: str,
+                 scores_by_site: dict[str, dict[tuple[str, str, str], float]],
+                 floors: dict[tuple[str, str, str], float] | None = None,
+                 ) -> tuple[list[dict], int, bool]:
+    """元リストから基準精度に届いていない譜面を選ぶ。
+    戻り値は (残った曲, 元の譜面数, 元リストが全部そろっていたか)。
+    floors は譜面ごとの基準（_thr）の下限。★別リストの基準が上がったら auto のリストも追いつく。"""
+    merged: dict[str, dict] = {}
+    order: list[str] = []
+    total = 0
+    complete = True
+    for src in srcs:
+        f = source_path(src)
+        if not f.exists():
+            print(f"  {name}: 元リスト {src} が無いのでスキップ", file=sys.stderr)
+            complete = False
+            continue
+        for song in json.loads(f.read_text(encoding="utf-8")).get("songs", []):
+            h = song["hash"]
+            total += len(song.get("difficulties", []))
+            keep = []
+            for d in song.get("difficulties", []):
+                key = (h, d.get("characteristic"), d.get("name"))
+                t = d.get("_thr", thr)                # 譜面ごとの基準があればそちらを優先
+                if t is None:
+                    continue
+                if floors and "_site" not in d:
+                    t = max(float(t), floors.get(key, 0.0))
+                until = d.get("_until")               # 期限つき（例：JBSLの大会終了日時 JST）
+                if until and _now_jst() > until:
+                    continue
+                sc = scores_by_site.get(d.get("_site", site)) or {}   # 判定元を譜面ごとに変えられる
+                if sc.get(key, -1.0) <= float(t):
+                    keep.append({k: v for k, v in d.items() if not k.startswith("_")})
+            if not keep:
+                continue                              # 全難易度が基準を超えていれば曲ごと除外
+            if h in merged:
+                ex = {(d.get("characteristic"), d.get("name")) for d in merged[h]["difficulties"]}
+                for d in keep:
+                    if (d.get("characteristic"), d.get("name")) not in ex:
+                        merged[h]["difficulties"].append(d)
+            else:
+                s2 = dict(song)
+                s2["difficulties"] = keep
+                merged[h] = s2
+                order.append(h)
+    return [merged[h] for h in order], total, complete
+
+
+def raise_rows() -> dict[str, float]:
+    """practice.txt の6列目に +1 と書いた行（自動引き上げの対象）。出力名 -> 今の基準精度"""
+    out = {}
+    for line in PRACTICE_FILE.read_text(encoding="utf-8").splitlines():
+        p = line.split()
+        if len(p) >= 6 and not p[0].startswith("#") and p[5] == "+1":
+            out[p[0]] = float(p[2])
+    return out
+
+
+def auto_raise(scores_by_site: dict[str, dict[tuple[str, str, str], float]]) -> list[str]:
+    """8割クリアしたリストの基準精度を1%上げ、practice.txt と記録を書き換える。
+    記録が取れない・元リストが欠けた・譜面数が急に変わった回は上げない。
+    戻り値は「BL★4を95%に」のような文の一覧。"""
+    targets = raise_rows()
+    try:
+        state = json.loads(RAISE_STATE.read_text(encoding="utf-8")) if RAISE_STATE.exists() else {}
+    except ValueError:
+        state = {}                                    # 壊れていたら初回扱い（前回と比べられないので上げない）
+    now = datetime.now(JST)
+    raised, log = [], []
+    for name, srcs, thr, label, site in read_practice():
+        if name not in targets or thr is None:
+            continue
+        scores = scores_by_site.get(site) or {}
+        if not scores:
+            continue
+        if max(scores.values()) > 100.5:              # 精度の計算がおかしい（APIの仕様変更など）
+            print(f"  {name}: 100%を超える記録があるため、基準の判定を見送り", file=sys.stderr)
+            continue
+        songs, total, complete = select_songs(name, srcs, thr, site, scores_by_site)
+        if not complete:
+            continue
+        st = state.setdefault(name, {})
+        prev = st.get("total")
+        st["total"] = total
+        if prev is None or abs(total - prev) > prev * RAISE_TOTAL_DRIFT:
+            print(f"  {name}: 元の譜面数が {prev} → {total} に変わったため、基準の判定は次回")
+            continue
+        if total < RAISE_MIN_CHARTS or thr + RAISE_STEP > RAISE_MAX:
+            continue
+        cleared = total - sum(len(s["difficulties"]) for s in songs)
+        if cleared < total * RAISE_CLEAR:
+            continue
+        last = st.get("raised_at")
+        if last and now - datetime.fromisoformat(last) < RAISE_INTERVAL:
+            print(f"  {name}: 前回の引き上げから間もないため見送り")
+            continue
+        new = thr + RAISE_STEP
+        text = PRACTICE_FILE.read_text(encoding="utf-8")
+        text, n = re.subn(rf"(?m)^({re.escape(name)}\s+\S+\s+)\S+", rf"\g<1>{new:g}", text)
+        if n != 1:
+            print(f"  {name}: practice.txt の行を特定できず見送り", file=sys.stderr)
+            continue
+        PRACTICE_FILE.write_text(text, encoding="utf-8")
+        st["raised_at"] = now.isoformat(timespec="seconds")
+        tag = "SS" if site == "scoresaber" else "BL"
+        raised.append(f"{tag}★{label}を{new:g}%に")
+        log.append(f"- {now:%Y-%m-%d %H:%M} JST {tag}★{label}: {thr:g}% → {new:g}%"
+                   f"（{thr:g}%を {cleared}/{total}譜面 = {cleared / total:.1%} クリア）\n")
+        print(f"  基準を引き上げ: {raised[-1]}")
+    text = json.dumps(state, ensure_ascii=False, indent=1, sort_keys=True) + "\n"
+    if not RAISE_STATE.exists() or RAISE_STATE.read_text(encoding="utf-8") != text:
+        RAISE_STATE.write_text(text, encoding="utf-8")
+    if log:
+        with RAISE_LOG.open("a", encoding="utf-8") as f:
+            f.writelines(log)
+        tmp = os.environ.get("RUNNER_TEMP")
+        if tmp:                                       # ワークフローがコミットの題名（＝通知の文面）に使う
+            (Path(tmp) / "raise_message.txt").write_text(
+                f"練習リスト: {'、'.join(raised)}上げました\n", encoding="utf-8")
+    return raised
+
+
+def star_floors(site: str) -> dict[tuple[str, str, str], float]:
+    """自動引き上げの対象リストに入っている譜面 -> そのリストの基準精度"""
+    targets = raise_rows()
+    out: dict[tuple[str, str, str], float] = {}
+    for name, srcs, thr, _, s in read_practice():
+        if name not in targets or s != site or thr is None:
+            continue
+        for src in srcs:
+            f = source_path(src)
+            if not f.exists():
+                continue
+            for song in json.loads(f.read_text(encoding="utf-8")).get("songs", []):
+                for d in song.get("difficulties", []):
+                    out[(song["hash"], d.get("characteristic"), d.get("name"))] = thr
+    return out
+
+
 def build_practice(scores_by_site: dict[str, dict[tuple[str, str, str], float]]) -> int:
     """基準精度に届いていない譜面だけを集めた練習リストを作る。未プレイは対象に含める。"""
     ok = 0
@@ -425,41 +598,9 @@ def build_practice(scores_by_site: dict[str, dict[tuple[str, str, str], float]])
         if not scores:
             print(f"  {name}: {site} の記録が無いのでスキップ", file=sys.stderr)
             continue
-        merged: dict[str, dict] = {}
-        order: list[str] = []
-        total = 0
-        for src in srcs:
-            f = source_path(src)
-            if not f.exists():
-                print(f"  {name}: 元リスト {src} が無いのでスキップ", file=sys.stderr)
-                continue
-            for song in json.loads(f.read_text(encoding="utf-8")).get("songs", []):
-                h = song["hash"]
-                total += len(song.get("difficulties", []))
-                keep = []
-                for d in song.get("difficulties", []):
-                    t = d.get("_thr", thr)                # 譜面ごとの基準があればそちらを優先
-                    if t is None:
-                        continue
-                    until = d.get("_until")               # 期限つき（例：JBSLの大会終了日時 JST）
-                    if until and _now_jst() > until:
-                        continue
-                    sc = scores_by_site.get(d.get("_site", site)) or {}   # 判定元を譜面ごとに変えられる
-                    if sc.get((h, d.get("characteristic"), d.get("name")), -1.0) <= float(t):
-                        keep.append({k: v for k, v in d.items() if not k.startswith("_")})
-                if not keep:
-                    continue                              # 全難易度が基準を超えていれば曲ごと除外
-                if h in merged:
-                    ex = {(d.get("characteristic"), d.get("name")) for d in merged[h]["difficulties"]}
-                    for d in keep:
-                        if (d.get("characteristic"), d.get("name")) not in ex:
-                            merged[h]["difficulties"].append(d)
-                else:
-                    s2 = dict(song)
-                    s2["difficulties"] = keep
-                    merged[h] = s2
-                    order.append(h)
-        if not order:
+        floors = star_floors(site) if thr is None else None
+        songs, total, _ = select_songs(name, srcs, thr, site, scores_by_site, floors)
+        if not songs:
             print(f"  {name}: 残る譜面なし（全部達成済み）")
             continue
         tag = "SS" if site == "scoresaber" else "BL"
@@ -467,7 +608,7 @@ def build_practice(scores_by_site: dict[str, dict[tuple[str, str, str], float]])
             "playlistTitle": (f"\u7df4\u7fd2 {tag} \u2605{label} {thr:g}%\u4ee5\u4e0b" if thr is not None
                               else f"\u7df4\u7fd2 {tag} {label} \u57fa\u6e96\u4ee5\u4e0b"),
             "playlistAuthor": "bs-playlists",
-            "songs": [merged[h] for h in order],
+            "songs": songs,
             "customData": {"syncURL": raw_url(name)},
         }
         tint = (26, 222, 255) if site == "scoresaber" else (255, 110, 220)
@@ -914,6 +1055,10 @@ def run_practice() -> int:
             except Exception as e:
                 print(f"{site} の記録取得に失敗（該当リストは既存を維持）: {e}", file=sys.stderr)
         if scores_by_site:
+            if os.environ.get("AUTO_RAISE") == "1" and auto_raise(scores_by_site):
+                ok = build_practice(scores_by_site)
+                build_index()                         # 一覧ページのリスト名も新しい基準に合わせる
+                return ok
             return build_practice(scores_by_site)
     return 0
 
