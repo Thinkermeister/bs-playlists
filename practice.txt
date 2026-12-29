@@ -1,33 +1,39 @@
 # 練習リストの設定
 #
-# 列: 出力名  対象リスト(カンマ区切り)  基準精度  中央ラベル  判定元(scoresaber|beatleader)
+# 列: 出力名  対象リスト(カンマ区切り)  基準精度  中央ラベル  判定元(scoresaber|beatleader)  自動引き上げ(+1 または空)
 #   基準精度に auto と書くと、元リストの各難易度に付けた _thr（例 "_thr": 93）を基準にする。
 #
 # 自分の記録と突き合わせて、基準精度に「届いていない」譜面だけを集める。
 #   - 未プレイの譜面は対象に含まれる（取りこぼし防止）
 #   - 同じ曲に複数難易度があるときは、基準以下の難易度だけを残す
 #   - 基準を超えた譜面は次回の生成時に自動で消える
+#   基準精度に =出力名 と書くと、その行と同じ基準になる（重点リスト用）。
 # 判定元を省略すると scoresaber になる。
+#
+# 6列目に +1 と書いた行は、元の譜面の8割が基準を超えたら、基準精度が自動で1%上がる（上限99%）。
+#   この場合、基準精度の数字は build.py が書き換える。上げた記録は practice_raises.md。
+#   ★6・★7 はクリアが目標（80%・60%）なので対象外。次の★へ進む条件は残り1割未満のまま（手動）。
+#   ルールの正本: bs-analysis coach/practice_rules.md
 # カバーは ScoreSaber判定=シアン、BeatLeader判定=ピンク。
 
 # ---- ScoreSaber ----
-practice_ss_00-02   ranked_star_00,ranked_star_01,ranked_star_02   97   0-2   scoresaber
-practice_ss_03      ranked_star_03                                 96   3     scoresaber
-practice_ss_04      ranked_star_04                                 93   4     scoresaber
-practice_ss_05      ranked_star_05                                 90   5     scoresaber
+practice_ss_00-02   ranked_star_00,ranked_star_01,ranked_star_02   97   0-2   scoresaber   +1
+practice_ss_03      ranked_star_03                                 96   3     scoresaber   +1
+practice_ss_04      ranked_star_04                                 93   4     scoresaber   +1
+practice_ss_05      ranked_star_05                                 90   5     scoresaber   +1
 practice_ss_06      ranked_star_06                                 80   6     scoresaber
 
 # ---- 重点練習（bs-analysis の分析で選んだ候補。元リストは focus/ に置く）----
 # SS★3：密度2.0〜3.0ノーツ/秒 × 手が中央を越える配置10%以上（2026-11-25 暫定分析）
-practice_ss_03_focus  focus_ss03_crossover                         96   3重点  scoresaber
+practice_ss_03_focus  focus_ss03_crossover                         =practice_ss_03   3重点  scoresaber
 # SS★0-5：Claude推薦（弱点の配置・あと一歩の譜面）。基準は譜面ごと（元リストの _thr：★0-2=97 ★3=96 ★4=93 ★5=90）
 practice_ss_focus_recommend  focus_recommend                       auto  Claude推薦  scoresaber
 
 # ---- BeatLeader（ScoreSaberより☆が1つ高めに出るので、その分ずらしてある）----
 # 2026-12-07 段階ルール(残り1割未満で+1%)により 96→97(残り 8/218=3.7%)。記録: bs-analysis coach/practice_rules.md
-practice_bl_00-03   bl_ranked_star_00,bl_ranked_star_01,bl_ranked_star_02,bl_ranked_star_03   97   0-3   beatleader
+practice_bl_00-03   bl_ranked_star_00,bl_ranked_star_01,bl_ranked_star_02,bl_ranked_star_03   97   0-3   beatleader   +1
 # 2026-12-07 同ルールにより 93→94(残り 11/376=2.9%)
-practice_bl_04      bl_ranked_star_04   94   4   beatleader
-practice_bl_05      bl_ranked_star_05   90   5   beatleader
+practice_bl_04      bl_ranked_star_04   94   4   beatleader   +1
+practice_bl_05      bl_ranked_star_05   90   5   beatleader   +1
 practice_bl_06      bl_ranked_star_06   80   6   beatleader
 practice_bl_07      bl_ranked_star_07   60   7   beatleader

@@ -43,6 +43,8 @@ jobs:
         env:
           SCORESABER_ID: ${{ secrets.SCORESABER_ID }}
           BEATLEADER_ID: ${{ secrets.BEATLEADER_ID }}
+          # 基準精度の自動引き上げは main だけ（作業ブランチの実行では上げない）
+          AUTO_RAISE: ${{ github.ref == 'refs/heads/main' && '1' || '0' }}
           FORCE_CHALLENGE: ${{ github.event.inputs.force_challenge == 'true' && '1' || '0' }}
           PRACTICE_ONLY: ${{ github.event.schedule == '17 0-2,4-8,10-14,16-23 * * *' && '1' || '0' }}
         run: python build.py
@@ -54,7 +56,12 @@ jobs:
           if git diff --cached --quiet; then
             echo "変更なし"
           else
-            git commit -m "update playlists $(date -u +%Y-%m-%dT%H:%MZ)"
+            msg="update playlists $(date -u +%Y-%m-%dT%H:%MZ)"
+            # 基準精度を上げた回は、その内容を題名にする（スマホ通知の文面になる）
+            if [ -f "$RUNNER_TEMP/raise_message.txt" ]; then
+              msg="$(cat "$RUNNER_TEMP/raise_message.txt")"
+            fi
+            git commit -m "$msg"
             git pull --rebase
             git push
           fi
