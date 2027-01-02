@@ -96,6 +96,15 @@ class AutoRaise(unittest.TestCase):
     def test_broken_accuracy(self):
         self.assertEqual(build.auto_raise(self.scores(100, acc=9450.0)), [])
 
+    def test_few_broken_records_count_as_uncleared(self):
+        s = self.scores(80)                           # ちょうど8割
+        keys = list(s["beatleader"])
+        s["beatleader"][keys[0]] = 130.0              # 1件だけ壊れている → 未クリア扱いで79/100
+        self.assertEqual(build.auto_raise(s), [])
+        s = self.scores(81)
+        s["beatleader"][keys[0]] = 130.0              # 除いても80/100
+        self.assertEqual(build.auto_raise(s), ["BL★4を95%に"])
+
     def test_cap(self):
         self.config("p_a  src  99  4  beatleader  +1\n")
         self.assertEqual(build.auto_raise(self.scores(100, acc=99.9)), [])

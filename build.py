@@ -56,6 +56,7 @@ RAISE_CLEAR = 0.80                             # 元の譜面のこの割合が�
 RAISE_STEP = 1.0                               # 1回に上げる幅（%）
 RAISE_MAX = 99.0                               # これより上には上げない
 RAISE_MIN_CHARTS = 20                          # 元の譜面がこれより少ないリストは割合が荒れるので上げない
+RAISE_BAD_MAX = 5                              # 100%を超える記録がこれより多い回は、判定そのものを見送る
 RAISE_TOTAL_DRIFT = 0.05                       # 元の譜面数が前回からこれ以上変わったら、その回は見送る
 RAISE_INTERVAL = timedelta(hours=20)           # 同じリストを続けて上げない間隔
 SS_SCORES_URL = "https://scoresaber.com/api/player/{pid}/scores?limit=100&sort=recent&page={page}"
@@ -526,10 +527,14 @@ def auto_raise(scores_by_site: dict[str, dict[tuple[str, str, str], float]]) -> 
         scores = scores_by_site.get(site) or {}
         if not scores:
             continue
-        if max(scores.values()) > 100.5:              # 精度の計算がおかしい（APIの仕様変更など）
-            print(f"  {name}: 100%を超える記録があるため、基準の判定を見送り", file=sys.stderr)
+        bad = {k: a for k, a in scores.items() if a > 100.5}      # 配信元の満点の値などがおかしい記録
+        if len(bad) > RAISE_BAD_MAX:                  # 多いときは計算全体を疑う（APIの仕様変更など）
+            print(f"  {name}: 100%を超える記録が{len(bad)}件あるため、基準の判定を見送り", file=sys.stderr)
             continue
-        songs, total, complete = select_songs(name, srcs, thr, site, scores_by_site)
+        for k, a in bad.items():
+            print(f"  {name}: 100%を超える記録を未クリア扱いで判定: {k} {a:.1f}%", file=sys.stderr)
+        usable = {**scores_by_site, site: {k: a for k, a in scores.items() if k not in bad}}
+        songs, total, complete = select_songs(name, srcs, thr, site, usable)
         if not complete:
             continue
         st = state.setdefault(name, {})
